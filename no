@@ -1,0 +1,176 @@
+const express = require("express");
+const sqlite3 = require("sqlite3").verbose();
+const bcrypt = require("bcryptjs");
+const session = require("express-session");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
+
+const app = express();
+const db = new sqlite3.Database("./database.db");
+
+// CONFIG ADMIN (CHANGE ICI)
+const ADMIN_USERNAME = "admin";
+const ADMIN_CODE = "12345";
+
+app.use(express.urlencoded({ extended: true }));
+app.use(express.json());
+app.use(session({
+  secret: "secretkey",
+  resave: false,
+  saveUninitialized: true
+}));
+
+// Upload images
+if (!fs.existsSync("./uploads")) fs.mkdirSync("./uploads");
+const storage = multer.diskStorage({
+  destination: "./uploads",
+  filename: (req, file, cb) => {
+    cb(null, Date.now() + path.extname(file.originalname));
+  }
+});
+const upload = multer({ storage });
+
+// DATABASE
+db.serialize(() => {
+  db.run("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT, password TEXT)");
+  db.run("CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY, name TEXT, price REAL, description TEXT, image TEXT)");
+});
+
+// HOME
+app.get("/", (req, res) => {
+  db.all("SELECT * FROM products", [], (err, products) => {
+    let html = `
+    <h1>Mon Shop</h1>
+    ${req.session.user ? `<p>Connecté : ${req.session.user}</p>` : ""}
+    <a href="/login">Login</a> | <a href="/register">Register</a> | <a href="/admin-login">Admin</a>
+    <hr>
+    `;
+
+    products.forEach(p => {
+      html += `
+        <div>
+          <h3>${p.name}</h3>
+          <img src="/uploads/${p.image}" width="150"/>
+          <p>${p.description}</p>
+          <p>${p.price} €</p>
+          <hr>
+        </div>
+      `;
+    });
+
+    res.send(html);
+  });
+});
+
+// REGISTER
+app.get("/register", (req, res) => {
+  res.send(`
+    <h2>Register</h2>
+    <form method="POST">
+      <input name="email" placeholder="Email"/><br>
+      <input name="password" type="password" placeholder="Password"/><br>
+      <button>Register</button>
+    </form>
+  `);
+});
+
+app.post("/register", async (req, res) => {
+  const hash = await bcrypt.hash(req.body.password, 10);
+  db.run("INSERT INTO users (email, password) VALUES (?, ?)", [req.body.email, hash]);
+  res.redirect("/login");
+});
+
+// LOGIN USER
+app.get("/login", (req, res) => {
+  res.send(`
+    <h2>Login</h2>
+    <form method="POST">
+      <input name="email" placeholder="Email"/><br>
+      <input name="password" type="password" placeholder="Password"/><br>
+      <button>Login</button>
+    </form>
+  `);
+});
+
+app.post("/login", (req, res) => {
+  db.get("SELECT * FROM users WHERE email = ?", [req.body.email], async (err, user) => {
+    if (user && await bcrypt.compare(req.body.password, user.password)) {
+      req.session.user = user.email;
+      res.redirect("/");
+    } else {
+      res.send("Login incorrect");
+    }
+  });
+});
+
+// ADMIN LOGIN
+app.get("/admin-login", (req, res) => {
+  res.send(`
+    <h2>Admin Login</h2>
+    <form method="POST">
+      <input name="username" placeholder="Username"/><br>
+      <input name="code" type="password" placeholder="Code secret"/><br>
+      <button>Login</button>
+    </form>
+  `);
+});
+
+app.post("/admin-login", (req, res) => {
+  if (req.body.username === ADMIN_USERNAME && req.body.code === ADMIN_CODE) {
+    req.session.admin = true;
+    res.redirect("/admin");
+  } else {
+    res.send("Accès refusé");
+  }
+});
+
+// ADMIN PANEL
+app.get("/admin", (req, res) => {
+  if (!req.session.admin) return res.send("Non autorisé");
+
+  db.all("SELECT * FROM products", [], (err, products) => {
+    let html = `
+    <h1>Admin Panel</h1>
+    <form method="POST" action="/add-product" enctype="multipart/form-data">
+      <input name="name" placeholder="Nom"/><br>
+      <input name="price" placeholder="Prix"/><br>
+      <input name="description" placeholder="Description"/><br>
+      <input type="file" name="image"/><br>
+      <button>Ajouter</button>
+    </form>
+    <hr>
+    `;
+
+    products.forEach(p => {
+      html += `
+        <div>
+          <h3>${p.name}</h3>
+          <a href="/delete/${p.id}">Supprimer</a>
+          <hr>
+        </div>
+      `;
+    });
+
+    res.send(html);
+  });
+});
+
+// ADD PRODUCT
+app.post("/add-product", upload.single("image"), (req, res) => {
+  db.run("INSERT INTO products (name, price, description, image) VALUES (?, ?, ?, ?)",
+    [req.body.name, req.body.price, req.body.description, req.file.filename]);
+  res.redirect("/admin");
+});
+
+// DELETE PRODUCT
+app.get("/delete/:id", (req, res) => {
+  if (!req.session.admin) return res.send("Non autorisé");
+  db.run("DELETE FROM products WHERE id = ?", [req.params.id]);
+  res.redirect("/admin");
+});
+
+// STATIC IMAGES
+app.use("/uploads", express.static("uploads"));
+
+app.listen(3000, () => console.log("Serveur lancé sur http://localhost:3000"));
